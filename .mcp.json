@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "ue5matmcp": {
+      "command": "uv",
+      "args": ["run", "ue5matmcp"]
+    }
+  }
+}
