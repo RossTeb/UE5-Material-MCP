@@ -11,11 +11,93 @@ Each function returns a self-contained Python script that:
 import json
 
 
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+#  Compatibility helpers injected into every script.
+#  UE 5.4+ removed MaterialEditingLibrary.get_material_expressions and
+#  stopped exposing MaterialExpression.desc as a Python attribute. These
+#  helpers provide a uniform shim across engine versions.
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+_COMPAT_HELPERS = '''
+def _mel_get_expressions(mat):
+    """Return a list of material expressions, compatible with UE 5.1 -5.6+."""
+    lib = unreal.MaterialEditingLibrary
+    # UE 5.1 -5.3: API exists directly.
+    if hasattr(lib, "get_material_expressions"):
+        try:
+            return list(lib.get_material_expressions(mat))
+        except Exception:
+            pass
+    # UE 5.4+: expressions property is protected from Python.
+    # EditorOnlyData may expose them (depends on sub-version) -try first.
+    try:
+        eod = mat.get_editor_property("editor_only_data")
+    except Exception:
+        eod = None
+    if eod is not None:
+        for prop in ("expressions", "expression_collection"):
+            try:
+                v = eod.get_editor_property(prop)
+                if v is None:
+                    continue
+                if prop == "expression_collection":
+                    try:
+                        return list(v.get_editor_property("expressions"))
+                    except Exception:
+                        continue
+                return list(v)
+            except Exception:
+                continue
+    # Reliable fallback for UE 5.4+: walk all loaded MaterialExpression objects
+    # whose outer chain leads back to this Material.
+    found = []
+    try:
+        for obj in unreal.ObjectIterator():
+            try:
+                if not isinstance(obj, unreal.MaterialExpression):
+                    continue
+                outer = obj.get_outer()
+                # Walk up to 3 levels looking for our material.
+                hops = 0
+                while outer is not None and hops < 4:
+                    if outer == mat:
+                        found.append(obj)
+                        break
+                    outer = outer.get_outer() if hasattr(outer, "get_outer") else None
+                    hops += 1
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return found
+
+def _expr_get_desc(expr):
+    try:
+        val = expr.get_editor_property("desc")
+        return str(val) if val is not None else ""
+    except Exception:
+        return ""
+
+def _expr_set_desc(expr, value):
+    try:
+        expr.set_editor_property("desc", value)
+        return True
+    except Exception:
+        return False
+
+def _find_expression_by_desc(mat, desc):
+    for expr in _mel_get_expressions(mat):
+        if _expr_get_desc(expr) == desc:
+            return expr
+    return None
+'''
+
+
 def _wrap_script(body: str, transaction_name: str | None = None) -> str:
     """Wrap a script body in standard boilerplate."""
     parts = [
         "import unreal",
         "import json",
+        _COMPAT_HELPERS,
         "",
     ]
     if transaction_name:
@@ -43,9 +125,9 @@ def _asset_path(path: str) -> str:
     return path
 
 
-# ──────────────────────────────────────────────
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 #  Utility Scripts
-# ──────────────────────────────────────────────
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 def test_connection() -> str:
     body = """
@@ -127,9 +209,9 @@ print(json.dumps({{"success": True, "result": str(output)}}))
     return _wrap_script(body)
 
 
-# ──────────────────────────────────────────────
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 #  Material Scripts
-# ──────────────────────────────────────────────
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 def create_material(asset_path: str) -> str:
     p = _asset_path(asset_path)
@@ -300,18 +382,14 @@ else:
     return _wrap_script(body, transaction_name="Layout Expressions")
 
 
-# ──────────────────────────────────────────────
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 #  Expression Scripts
-# ──────────────────────────────────────────────
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 def _find_expression_snippet(material_var: str, desc: str) -> str:
     """Generate Python code to find an expression by desc field."""
     return f"""
-target_expr = None
-for expr in unreal.MaterialEditingLibrary.get_material_expressions({material_var}):
-    if hasattr(expr, 'desc') and expr.desc == {json.dumps(desc)}:
-        target_expr = expr
-        break
+target_expr = _find_expression_by_desc({material_var}, {json.dumps(desc)})
 """
 
 
@@ -330,7 +408,7 @@ else:
         if expr is None:
             print(json.dumps({{"success": False, "error": "Failed to create expression"}}))
         else:
-            expr.desc = {json.dumps(desc)}
+            _expr_set_desc(expr, {json.dumps(desc)})
             print(json.dumps({{"success": True, "asset_path": {json.dumps(p)}, "expression_class": {json.dumps(expression_class)}, "desc": {json.dumps(desc)}, "message": "Expression created"}}))
 """.strip()
     return _wrap_script(body, transaction_name="Create Expression")
@@ -360,7 +438,7 @@ mat = unreal.EditorAssetLibrary.load_asset({json.dumps(p)})
 if mat is None:
     print(json.dumps({{"success": False, "error": "Material not found: " + {json.dumps(p)}}}))
 else:
-    exprs = list(unreal.MaterialEditingLibrary.get_material_expressions(mat))
+    exprs = list(_mel_get_expressions(mat))
     count = len(exprs)
     for expr in exprs:
         unreal.MaterialEditingLibrary.delete_material_expression(mat, expr)
@@ -487,7 +565,7 @@ else:
     if expr is None:
         print(json.dumps({{"success": False, "error": "Failed to create texture sample"}}))
     else:
-        expr.desc = {json.dumps(desc)}
+        _expr_set_desc(expr, {json.dumps(desc)})
         tex = unreal.EditorAssetLibrary.load_asset({json.dumps(t)})
         if tex is not None:
             expr.texture = tex
@@ -507,7 +585,7 @@ else:
     if expr is None:
         print(json.dumps({{"success": False, "error": "Failed to create scalar parameter"}}))
     else:
-        expr.desc = {json.dumps(desc)}
+        _expr_set_desc(expr, {json.dumps(desc)})
         expr.set_editor_property("parameter_name", {json.dumps(parameter_name)})
         expr.set_editor_property("default_value", {default_value})
         print(json.dumps({{"success": True, "asset_path": {json.dumps(p)}, "desc": {json.dumps(desc)}, "parameter_name": {json.dumps(parameter_name)}, "default_value": {default_value}}}))
@@ -526,7 +604,7 @@ else:
     if expr is None:
         print(json.dumps({{"success": False, "error": "Failed to create vector parameter"}}))
     else:
-        expr.desc = {json.dumps(desc)}
+        _expr_set_desc(expr, {json.dumps(desc)})
         expr.set_editor_property("parameter_name", {json.dumps(parameter_name)})
         expr.set_editor_property("default_value", unreal.LinearColor({r}, {g}, {b}, {a}))
         print(json.dumps({{"success": True, "asset_path": {json.dumps(p)}, "desc": {json.dumps(desc)}, "parameter_name": {json.dumps(parameter_name)}, "default_value": [{r}, {g}, {b}, {a}]}}))
@@ -534,9 +612,9 @@ else:
     return _wrap_script(body, transaction_name="Create Vector Parameter")
 
 
-# ──────────────────────────────────────────────
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 #  Connection Scripts
-# ──────────────────────────────────────────────
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 def connect_expressions(asset_path: str, from_desc: str, from_output_index: int, to_desc: str, to_input_index: int) -> str:
     p = _asset_path(asset_path)
@@ -545,14 +623,8 @@ mat = unreal.EditorAssetLibrary.load_asset({json.dumps(p)})
 if mat is None:
     print(json.dumps({{"success": False, "error": "Material not found: " + {json.dumps(p)}}}))
 else:
-    from_expr = None
-    to_expr = None
-    for expr in unreal.MaterialEditingLibrary.get_material_expressions(mat):
-        if hasattr(expr, 'desc'):
-            if expr.desc == {json.dumps(from_desc)}:
-                from_expr = expr
-            if expr.desc == {json.dumps(to_desc)}:
-                to_expr = expr
+    from_expr = _find_expression_by_desc(mat, {json.dumps(from_desc)})
+    to_expr = _find_expression_by_desc(mat, {json.dumps(to_desc)})
     if from_expr is None:
         print(json.dumps({{"success": False, "error": "Source expression not found: " + {json.dumps(from_desc)}}}))
     elif to_expr is None:
@@ -630,9 +702,9 @@ else:
     return _wrap_script(body, transaction_name="Disconnect Expression Input")
 
 
-# ──────────────────────────────────────────────
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 #  Instance Scripts
-# ──────────────────────────────────────────────
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 def create_instance(asset_path: str, parent_path: str) -> str:
     p = _asset_path(asset_path)
@@ -790,9 +862,9 @@ else:
     return _wrap_script(body)
 
 
-# ──────────────────────────────────────────────
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 #  Query Scripts
-# ──────────────────────────────────────────────
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 def list_expressions(asset_path: str) -> str:
     p = _asset_path(asset_path)
@@ -801,12 +873,12 @@ mat = unreal.EditorAssetLibrary.load_asset({json.dumps(p)})
 if mat is None:
     print(json.dumps({{"success": False, "error": "Material not found: " + {json.dumps(p)}}}))
 else:
-    exprs = unreal.MaterialEditingLibrary.get_material_expressions(mat)
+    exprs = _mel_get_expressions(mat)
     result = []
     for expr in exprs:
         info = {{
             "class": expr.get_class().get_name(),
-            "desc": expr.desc if hasattr(expr, 'desc') else "",
+            "desc": _expr_get_desc(expr),
             "name": expr.get_name(),
         }}
         if hasattr(expr, 'parameter_name'):
@@ -833,7 +905,7 @@ else:
     else:
         info = {{
             "class": target_expr.get_class().get_name(),
-            "desc": target_expr.desc if hasattr(target_expr, 'desc') else "",
+            "desc": _expr_get_desc(target_expr),
             "name": target_expr.get_name(),
             "material_expression_editor_x": target_expr.material_expression_editor_x if hasattr(target_expr, 'material_expression_editor_x') else 0,
             "material_expression_editor_y": target_expr.material_expression_editor_y if hasattr(target_expr, 'material_expression_editor_y') else 0,
@@ -863,7 +935,7 @@ else:
     else:
         info = {{
             "class": target_expr.get_class().get_name(),
-            "desc": target_expr.desc if hasattr(target_expr, 'desc') else "",
+            "desc": _expr_get_desc(target_expr),
         }}
         print(json.dumps({{"success": True, "expression": info, "message": "Use UE5 editor to inspect detailed input connections"}}))
 """.strip()
@@ -877,7 +949,7 @@ mat = unreal.EditorAssetLibrary.load_asset({json.dumps(p)})
 if mat is None:
     print(json.dumps({{"success": False, "error": "Material not found: " + {json.dumps(p)}}}))
 else:
-    exprs = unreal.MaterialEditingLibrary.get_material_expressions(mat)
+    exprs = _mel_get_expressions(mat)
     class_counts = {{}}
     for expr in exprs:
         cls = expr.get_class().get_name()
@@ -903,12 +975,12 @@ mat = unreal.EditorAssetLibrary.load_asset({json.dumps(p)})
 if mat is None:
     print(json.dumps({{"success": False, "error": "Material not found: " + {json.dumps(p)}}}))
 else:
-    exprs = unreal.MaterialEditingLibrary.get_material_expressions(mat)
+    exprs = _mel_get_expressions(mat)
     textures = []
     for expr in exprs:
         if hasattr(expr, 'texture') and expr.texture is not None:
             textures.append({{
-                "desc": expr.desc if hasattr(expr, 'desc') else "",
+                "desc": _expr_get_desc(expr),
                 "texture_path": expr.texture.get_path_name(),
                 "expression_class": expr.get_class().get_name(),
             }})
@@ -924,7 +996,7 @@ mat = unreal.EditorAssetLibrary.load_asset({json.dumps(p)})
 if mat is None:
     print(json.dumps({{"success": False, "error": "Material not found: " + {json.dumps(p)}}}))
 else:
-    exprs = unreal.MaterialEditingLibrary.get_material_expressions(mat)
+    exprs = _mel_get_expressions(mat)
     params = []
     for expr in exprs:
         try:
@@ -932,7 +1004,7 @@ else:
             params.append({{
                 "name": pname,
                 "class": expr.get_class().get_name(),
-                "desc": expr.desc if hasattr(expr, 'desc') else "",
+                "desc": _expr_get_desc(expr),
             }})
         except:
             pass
@@ -961,7 +1033,7 @@ else:
         parent = mat.get_editor_property("parent")
         info["parent"] = parent.get_path_name() if parent else None
     else:
-        exprs = unreal.MaterialEditingLibrary.get_material_expressions(mat)
+        exprs = _mel_get_expressions(mat)
         info["expression_count"] = len(list(exprs))
     print(json.dumps(info))
 """.strip()
